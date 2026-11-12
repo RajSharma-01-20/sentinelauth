@@ -1,5 +1,7 @@
 # SentinelAuth
 
+[![CI](https://github.com/RajSharma-01-20/SentinelAuth/actions/workflows/ci.yml/badge.svg)](https://github.com/RajSharma-01-20/SentinelAuth/actions/workflows/ci.yml)
+
 A multi-tenant SSO and access gateway prototype with an administrator console. It focuses on the security properties such a product depends on: tenant isolation, token revocation, role-based access control and a real-time audit trail.
 
 **Stack:** Python 3.12, FastAPI (async), SQLAlchemy 2 + asyncpg, PostgreSQL, Redis, React 18, TypeScript, Tailwind CSS, Docker Compose.
