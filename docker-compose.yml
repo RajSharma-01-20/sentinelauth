@@ -1,0 +1,84 @@
+# SentinelAuth local/staging stack.
+# Secrets come from .env (see .env.example). `:?` makes compose refuse to start
+# if a secret is missing, so nobody ships with an empty password by accident.
+name: sentinelauth
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sentinel
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: sentinelauth
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sentinel -d sentinelauth"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [backend]          # no `ports:` -> unreachable from the host
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    # SECURITY: `noeviction` is deliberate. The default policies can silently
+    # evict keys under memory pressure, and an evicted `revoked:*` key would
+    # resurrect a revoked token. With noeviction Redis errors instead, and the
+    # API fails closed (503) rather than accepting a possibly-revoked token.
+    command: >
+      sh -c 'exec redis-server --requirepass "$$REDIS_PASSWORD"
+      --appendonly yes --maxmemory-policy noeviction'
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [backend]
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      # Use URL-safe passwords (no @ : / ?) or percent-encode them.
+      DATABASE_URL: postgresql+asyncpg://sentinel:${POSTGRES_PASSWORD}@postgres:5432/sentinelauth
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (32+ random bytes) in .env}
+      ACCESS_TOKEN_TTL_SECONDS: "900"
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    # Container hardening: immutable filesystem, no capabilities, no setuid.
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend]          # reachable only through the frontend proxy
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on: [backend]
+    ports:
+      - "8080:8080"              # the only published port
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [edge, backend]
+
+networks:
+  edge: {}
+  backend:
+    internal: true               # no outbound internet from DB/Redis/API
+
+volumes:
+  pgdata: {}
+  redisdata: {}
