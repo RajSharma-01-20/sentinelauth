@@ -1,7 +1,6 @@
-import { useState, type FormEvent } from "react";
-import { NavLink, Navigate, Route, Routes } from "react-router-dom";
+import { useEffect, useState, type FormEvent } from "react";
+import { NavLink, Navigate, Route, Routes, useSearchParams, useNavigate } from "react-router-dom";
 import { Activity, Building2, KeyRound, LogOut, Shield, Users, type LucideIcon } from "lucide-react";
-import { ApiError } from "./api";
 import { useSession } from "./session";
 import { RoleBadge } from "./ui";
 import TokenInspector from "./TokenInspector";
@@ -22,10 +21,8 @@ const field =
   "h-9 w-full rounded border border-slate-700 bg-slate-950/50 px-3 text-slate-100 placeholder:text-slate-500";
 
 function SignIn() {
-  const { signIn, notice } = useSession();
+  const { startLogin, notice } = useSession();
   const [tenant, setTenant] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -34,11 +31,9 @@ function SignIn() {
     setBusy(true);
     setError(null);
     try {
-      await signIn(tenant, email, password);
+      await startLogin(tenant);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Can't reach the server. Check your connection and try again.");
-      setPassword("");
-    } finally {
+      setError(err instanceof Error ? err.message : "Failed to initiate sign-in.");
       setBusy(false);
     }
   }
@@ -50,26 +45,94 @@ function SignIn() {
           <Shield className="h-5 w-5 text-sky-400" aria-hidden />
           <span className="text-base font-semibold text-slate-100">SentinelAuth</span>
         </div>
-        {notice && <p role="status" className="mb-4 rounded border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-amber-200">{notice}</p>}
+        {notice && (
+          <p role="status" className="mb-4 rounded border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-amber-200">
+            {notice}
+          </p>
+        )}
         <div className="space-y-3">
           <label className="block">
             <span className="mb-1 block text-slate-400">Tenant ID</span>
-            <input className={field} value={tenant} onChange={(e) => setTenant(e.target.value)} placeholder="acme-kk" autoComplete="organization" required />
-          </label>
-          <label className="block">
-            <span className="mb-1 block text-slate-400">Email</span>
-            <input className={field} type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required />
-          </label>
-          <label className="block">
-            <span className="mb-1 block text-slate-400">Password</span>
-            <input className={field} type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+            <input
+              className={field}
+              value={tenant}
+              onChange={(e) => setTenant(e.target.value)}
+              placeholder="acme-kk"
+              autoComplete="organization"
+              required
+              autoFocus
+            />
           </label>
         </div>
-        {error && <p role="alert" className="mt-3 text-red-300">{error}</p>}
-        <button type="submit" disabled={busy} className="mt-5 h-9 w-full rounded bg-sky-500 font-medium text-slate-950 hover:bg-sky-400 disabled:opacity-60">
-          {busy ? "Signing in" : "Sign in"}
+        {error && <p role="alert" className="mt-3 text-red-300 text-sm">{error}</p>}
+        <button
+          type="submit"
+          disabled={busy}
+          className="mt-5 h-9 w-full rounded bg-sky-500 font-medium text-slate-950 hover:bg-sky-400 disabled:opacity-60 transition-colors"
+        >
+          {busy ? "Redirecting..." : "Sign in with SentinelAuth"}
         </button>
       </form>
+    </main>
+  );
+}
+
+function Callback() {
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const { handleCallback } = useSession();
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const errorParam = searchParams.get("error");
+    const errorDesc = searchParams.get("error_description");
+    if (errorParam) {
+      setError(errorDesc || errorParam);
+      return;
+    }
+
+    const code = searchParams.get("code");
+    const state = searchParams.get("state");
+
+    if (!code || !state) {
+      setError("Missing code or state in callback.");
+      return;
+    }
+
+    handleCallback(code, state)
+      .then(() => {
+        // Strip code from browser history and URL
+        window.history.replaceState({}, document.title, window.location.pathname);
+        navigate("/token", { replace: true });
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : "Authentication failed.");
+      });
+  }, [searchParams, handleCallback, navigate]);
+
+  if (error) {
+    return (
+      <main className="flex min-h-full items-center justify-center p-6">
+        <div className="w-full max-w-sm rounded-md border border-slate-700 bg-slate-800/40 p-6 text-center">
+          <h2 className="text-base font-semibold text-red-400 mb-2">Sign-in failed</h2>
+          <p className="text-sm text-slate-300 mb-4">{error}</p>
+          <button
+            onClick={() => navigate("/", { replace: true })}
+            className="h-9 px-4 rounded bg-slate-700 text-slate-100 hover:bg-slate-600 text-sm font-medium"
+          >
+            Return to sign in
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <main className="flex min-h-full items-center justify-center p-6">
+      <div className="flex items-center gap-3 text-slate-400">
+        <div className="h-4 w-4 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
+        <span>Completing authentication...</span>
+      </div>
     </main>
   );
 }
@@ -138,5 +201,10 @@ function Shell() {
 
 export default function App() {
   const { claims } = useSession();
-  return claims ? <Shell /> : <SignIn />;
+  return (
+    <Routes>
+      <Route path="/callback" element={<Callback />} />
+      <Route path="/*" element={claims ? <Shell /> : <SignIn />} />
+    </Routes>
+  );
 }

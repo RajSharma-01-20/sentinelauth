@@ -48,10 +48,12 @@ services:
       # Use URL-safe passwords (no @ : / ?) or percent-encode them.
       DATABASE_URL: postgresql+asyncpg://sentinel:${POSTGRES_PASSWORD}@postgres:5432/sentinelauth
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
-      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (32+ random bytes) in .env}
+      JWT_PRIVATE_KEY_PATH: /run/secrets/jwt_private.pem
       ACCESS_TOKEN_TTL_SECONDS: "900"
       SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
       DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+    volumes:
+      - ./keys/jwt_private.pem:/run/secrets/jwt_private.pem:ro
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }

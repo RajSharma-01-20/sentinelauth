@@ -1,8 +1,8 @@
-"""Authentication primitives: password hashing, JWT issue/verify, Redis-backed
-revocation, login throttling, the revocation middleware and RBAC dependencies.
+"""Authentication primitives: password hashing, JWT issue/verify with RS256 + JWKS,
+Redis-backed revocation, login throttling, the revocation middleware and RBAC dependencies.
 
-Request flow for every /api/* call except login:
-    RevocationMiddleware  -> verifies signature/claims, checks Redis blocklist,
+Request flow for protected calls (/api/* and /oauth2/userinfo):
+    RevocationMiddleware  -> verifies RS256 signature/kid/claims, checks Redis blocklist,
                              stores verified claims on request.state   (401/503)
     get_principal         -> reads those claims (fails closed if absent)
     require_roles(...)    -> RBAC check                                 (403)
@@ -25,11 +25,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from config import get_settings
+from config import get_keystore, get_settings
 from models import RoleName, Tenant, User, tenant_session
 
 settings = get_settings()
-JWT_ALG = "HS256"  # pinned; production can move to RS256/EdDSA + JWKS rotation
+JWT_ALG = "RS256"  # Pinned allow-list: never trust header-derived algorithms
 
 redis_client: Redis = Redis.from_url(settings.redis_url, decode_responses=True)
 
@@ -46,6 +46,11 @@ def hash_password(password: str) -> str:
     return _ph.hash(password)
 
 
+def client_ip(request: Request) -> str:
+    """Extract client IP, falling back to 'unknown' if not present."""
+    return request.client.host if request.client else "unknown"
+
+
 async def verify_password(stored_hash: str, password: str) -> bool:
     def _verify() -> bool:
         try:
@@ -59,9 +64,13 @@ async def verify_password(stored_hash: str, password: str) -> bool:
 
 
 # --------------------------------------------------------------------------- #
-# JWT
+# JWT (RS256 with key rotation via JWKS)
 # --------------------------------------------------------------------------- #
-def issue_access_token(user: User, tenant: Tenant) -> tuple[str, dict]:
+def issue_access_token(
+    user: User, tenant: Tenant, scope: str = "openid profile email"
+) -> tuple[str, dict]:
+    """Issue a tenant-bound access token signed with the current RSA private key."""
+    keystore = get_keystore()
     now = int(time.time())
     claims = {
         "iss": settings.jwt_issuer,
@@ -72,26 +81,91 @@ def issue_access_token(user: User, tenant: Tenant) -> tuple[str, dict]:
         "jti": uuid.uuid4().hex,                # unique id = the revocation handle
         "iat": now,
         "exp": now + settings.access_token_ttl_seconds,
+        "token_use": "access",
+        "scope": scope,
         # Display-only convenience claims for the UI.
         "email": user.email,
         "name": user.display_name,
         "tenant_slug": tenant.slug,
         "tenant_name": tenant.name,
     }
-    return jwt.encode(claims, settings.jwt_secret.get_secret_value(), algorithm=JWT_ALG), claims
+    token = jwt.encode(
+        claims,
+        keystore.private_key,
+        algorithm=JWT_ALG,
+        headers={"kid": keystore.current_kid},
+    )
+    return token, claims
+
+
+def issue_id_token(
+    user: User,
+    tenant: Tenant,
+    client_id: str,
+    nonce: str,
+    auth_time: int,
+) -> tuple[str, dict]:
+    """Issue an OIDC ID token with aud=client_id and the client's nonce."""
+    keystore = get_keystore()
+    now = int(time.time())
+    claims = {
+        "iss": settings.jwt_issuer,
+        "sub": str(user.id),
+        "aud": client_id,                      # Client ID is the audience of the ID token
+        "exp": now + settings.access_token_ttl_seconds,
+        "iat": now,
+        "auth_time": auth_time,
+        "nonce": nonce,
+        "token_use": "id",
+        "email": user.email,
+        "name": user.display_name,
+        "tenant_slug": tenant.slug,
+        "tenant_name": tenant.name,
+    }
+    token = jwt.encode(
+        claims,
+        keystore.private_key,
+        algorithm=JWT_ALG,
+        headers={"kid": keystore.current_kid},
+    )
+    return token, claims
 
 
 def decode_token(token: str) -> dict:
-    """Verify signature, expiry, issuer and audience. `algorithms` is a fixed
-    allow-list: never derive it from the token header (alg=none / key-confusion)."""
-    return jwt.decode(
+    """Verify RS256 signature, expiry, issuer and audience against the JWKS keystore.
+    The algorithms allow-list is strictly ['RS256'] - never derive it from the header.
+    Key is looked up by 'kid'; unknown 'kid', HS256, or 'alg=none' is rejected.
+    ID tokens are strictly rejected as access tokens via token_use check.
+    """
+    try:
+        hdr = jwt.get_unverified_header(token)
+    except Exception as exc:
+        raise jwt.PyJWTError("Malformed token header") from exc
+
+    if hdr.get("alg") != JWT_ALG:
+        raise jwt.PyJWTError("Algorithm not allowed; only RS256 is accepted")
+
+    kid = hdr.get("kid")
+    if not kid:
+        raise jwt.PyJWTError("Missing kid header")
+
+    keystore = get_keystore()
+    pub = keystore.get_public_key_by_kid(kid)
+    if pub is None:
+        raise jwt.PyJWTError(f"Unknown kid: {kid}")
+
+    claims = jwt.decode(
         token,
-        settings.jwt_secret.get_secret_value(),
+        pub,
         algorithms=[JWT_ALG],
         audience=settings.jwt_audience,
         issuer=settings.jwt_issuer,
         options={"require": ["exp", "iat", "jti", "sub", "tid", "role"]},
     )
+    if claims.get("token_use") == "id":
+        raise jwt.PyJWTError("ID token cannot be used as an access token")
+
+    return claims
 
 
 # --------------------------------------------------------------------------- #
@@ -163,7 +237,15 @@ async def enforce_login_rate_limit(ip: str, tenant: str, email: str) -> None:
 # --------------------------------------------------------------------------- #
 # Revocation middleware (pure ASGI so it never buffers SSE streams)
 # --------------------------------------------------------------------------- #
-PUBLIC_PATHS = frozenset({"/api/auth/token"})
+PUBLIC_PATHS = frozenset({
+    "/oauth2/authorize",
+    "/oauth2/token",
+    "/.well-known/openid-configuration",
+    "/.well-known/jwks.json",
+    "/healthz",
+    "/docs",
+    "/openapi.json",
+})
 
 
 async def _deny(scope: Scope, receive: Receive, send: Send, code: int, msg: str) -> None:
@@ -177,7 +259,13 @@ class RevocationMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
-        if scope["type"] != "http" or not path.startswith("/api/") or path in PUBLIC_PATHS:
+        # Intercept /api/* and /oauth2/userinfo; bypass everything else or explicit public paths
+        is_protected = (
+            (path.startswith("/api/") or path == "/oauth2/userinfo")
+            and path not in PUBLIC_PATHS
+            and not path.startswith("/.well-known/")
+        )
+        if scope["type"] != "http" or not is_protected:
             await self.app(scope, receive, send)
             return
 
@@ -221,9 +309,14 @@ class Principal:
     @classmethod
     def from_claims(cls, c: dict) -> "Principal":
         return cls(
-            user_id=uuid.UUID(c["sub"]), tenant_id=uuid.UUID(c["tid"]), role=c["role"],
-            jti=c["jti"], iat=int(c["iat"]), exp=int(c["exp"]),
-            email=c.get("email", ""), tenant_slug=c.get("tenant_slug", ""),
+            user_id=uuid.UUID(c["sub"]),
+            tenant_id=uuid.UUID(c["tid"]),
+            role=c["role"],
+            jti=c["jti"],
+            iat=int(c["iat"]),
+            exp=int(c["exp"]),
+            email=c.get("email", ""),
+            tenant_slug=c.get("tenant_slug", ""),
         )
 
 

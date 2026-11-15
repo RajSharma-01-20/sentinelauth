@@ -1,0 +1,6 @@
+.git
+node_modules
+keys/*.pem
+dist
+.pytest_cache
+__pycache__

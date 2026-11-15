@@ -1,40 +1,31 @@
-"""SentinelAuth API: wires settings, DB, Redis, middleware and routes together."""
+"""SentinelAuth API: wires settings, DB, Redis, middleware, OIDC and directory routes together."""
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import audit
+import oidc
 from auth import (
-    DUMMY_HASH, Principal, RevocationMiddleware, enforce_login_rate_limit, get_principal,
-    get_tenant_db, hash_password, issue_access_token, redis_client, require_roles,
-    revoke_jti, revoke_user_sessions, verify_password,
+    Principal, RevocationMiddleware, client_ip, get_principal,
+    get_tenant_db, hash_password, redis_client, require_roles,
+    revoke_jti, revoke_user_sessions,
 )
 from config import get_settings
-from models import Base, Role, RoleName, SessionLocal, Tenant, User, engine, utcnow
+from models import (
+    Base, OAuthClient, Role, RoleName, SessionLocal, Tenant, User, engine,
+)
 
 settings = get_settings()
 log = logging.getLogger("sentinelauth")
 
 
 # ------------------------------ schemas ------------------------------------ #
-class LoginRequest(BaseModel):
-    tenant: str = Field(min_length=1, max_length=63)
-    email: str = Field(min_length=3, max_length=254)
-    password: str = Field(min_length=1, max_length=256)  # cap length: argon2 DoS guard
-
-
-class TokenResponse(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
-    expires_in: int
-
-
 class UserOut(BaseModel):
     id: UUID
     email: str
@@ -47,8 +38,13 @@ class UserOut(BaseModel):
 
 def user_out(u: User, tenant_slug: str) -> UserOut:
     return UserOut(
-        id=u.id, email=u.email, display_name=u.display_name, role=u.role.name,
-        tenant=tenant_slug, is_suspended=u.is_suspended, last_login_at=u.last_login_at,
+        id=u.id,
+        email=u.email,
+        display_name=u.display_name,
+        role=u.role.name,
+        tenant=tenant_slug,
+        is_suspended=u.is_suspended,
+        last_login_at=u.last_login_at,
     )
 
 
@@ -62,6 +58,24 @@ async def seed_roles(db: AsyncSession) -> dict[str, Role]:
             existing[name.value] = role
     await db.commit()
     return existing
+
+
+async def seed_clients(db: AsyncSession) -> None:
+    """Seed the default public OAuth client for the SentinelAuth admin console."""
+    client_id = settings.console_client_id
+    existing = await db.scalar(
+        select(OAuthClient).where(OAuthClient.client_id == client_id)
+    )
+    if not existing:
+        client = OAuthClient(
+            client_id=client_id,
+            name="SentinelAuth Console",
+            redirect_uris=[settings.console_redirect_uri],
+            is_public=True,
+            allowed_scopes=["openid", "profile", "email"],
+        )
+        db.add(client)
+        await db.commit()
 
 
 async def seed_demo(db: AsyncSession, roles: dict[str, Role]) -> None:
@@ -103,6 +117,7 @@ async def lifespan(_: FastAPI):
         await conn.run_sync(Base.metadata.create_all)
     async with SessionLocal() as db:
         roles = await seed_roles(db)
+        await seed_clients(db)
         if settings.seed_demo_data:
             await seed_demo(db, roles)
     yield
@@ -115,11 +130,7 @@ app = FastAPI(
     docs_url="/docs" if settings.enable_docs else None,
     redoc_url=None, openapi_url="/openapi.json" if settings.enable_docs else None,
 )
-app.add_middleware(RevocationMiddleware)  # Redis blocklist gate for every /api/* route
-
-
-def client_ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
+app.add_middleware(RevocationMiddleware)  # Redis blocklist gate for every protected route
 
 
 @app.get("/healthz", include_in_schema=False)
@@ -128,44 +139,6 @@ async def healthz() -> dict:
 
 
 # ------------------------------ auth routes -------------------------------- #
-@app.post("/api/auth/token", response_model=TokenResponse)
-async def issue_token(body: LoginRequest, request: Request) -> TokenResponse:
-    ip = client_ip(request)
-    tenant_slug, email = body.tenant.strip().lower(), body.email.strip().lower()
-    await enforce_login_rate_limit(ip, tenant_slug, email)
-
-    async with SessionLocal() as db:  # unscoped: the tenant isn't known until we look it up
-        tenant = await db.scalar(
-            select(Tenant).where(Tenant.slug == tenant_slug, Tenant.is_active.is_(True))
-        )
-        user = None
-        if tenant is not None:
-            user = await db.scalar(
-                select(User).where(User.tenant_id == tenant.id, User.email == email)
-            )
-        # Always run a hash verification, even for unknown accounts (timing parity).
-        password_ok = await verify_password(user.password_hash if user else DUMMY_HASH, body.password)
-
-        if tenant is None or user is None or not password_ok or user.is_suspended:
-            if tenant is not None:  # can only attribute the event to a tenant that exists
-                suspended = bool(user and password_ok and user.is_suspended)
-                await audit.record_event(
-                    db, tenant_id=tenant.id, event_type="auth.login_failed", severity="warning",
-                    actor_user_id=user.id if user else None, actor_email=email[:254], ip_address=ip,
-                    detail={"reason": "account_suspended" if suspended else "bad_credentials"},
-                )
-            # Identical response for every failure cause: no account enumeration.
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid tenant, email or password.")
-
-        user.last_login_at = utcnow()
-        token, _ = issue_access_token(user, tenant)
-        await audit.record_event(
-            db, tenant_id=tenant.id, event_type="auth.login_succeeded", severity="info",
-            actor_user_id=user.id, actor_email=user.email, ip_address=ip,
-        )
-    return TokenResponse(access_token=token, expires_in=settings.access_token_ttl_seconds)
-
-
 @app.post("/api/auth/revoke", status_code=status.HTTP_204_NO_CONTENT)
 async def revoke_current_session(
     request: Request,
@@ -241,4 +214,5 @@ async def reinstate_user(
     return await _set_suspended(user_id, False, request, principal, db)
 
 
+app.include_router(oidc.router)
 app.include_router(audit.router)

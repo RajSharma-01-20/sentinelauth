@@ -1,9 +1,12 @@
 """Typed, validated settings. Everything comes from the environment; nothing
 secret has a default, so a misconfigured deployment fails at boot, not at 3am."""
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from keys import KeyStore, load_keystore
 
 
 class Settings(BaseSettings):
@@ -11,9 +14,11 @@ class Settings(BaseSettings):
 
     database_url: str
     redis_url: str
-    jwt_secret: SecretStr
 
-    jwt_issuer: str = "sentinelauth"
+    jwt_private_key_path: str = "keys/jwt_private.pem"
+    jwt_previous_public_key_path: str | None = None
+
+    jwt_issuer: str = "http://localhost:8080"
     jwt_audience: str = "sentinelauth-api"
     # Short-lived access tokens bound the damage of a leak and keep the Redis
     # blocklist small: every revocation entry expires with its token.
@@ -26,15 +31,29 @@ class Settings(BaseSettings):
     demo_password: SecretStr = SecretStr("")
     enable_docs: bool = False           # OpenAPI UI off unless explicitly enabled
 
-    @field_validator("jwt_secret")
+    console_client_id: str = "sentinelauth-console"
+    console_redirect_uri: str = "http://localhost:8080/callback"
+
+    @field_validator("jwt_private_key_path")
     @classmethod
-    def _strong_secret(cls, v: SecretStr) -> SecretStr:
-        # HS256 is only as strong as its key; refuse short secrets outright.
-        if len(v.get_secret_value()) < 32:
-            raise ValueError("JWT_SECRET must be at least 32 characters")
+    def _validate_private_key_path(cls, v: str) -> str:
+        p = Path(v)
+        if not p.is_file():
+            raise ValueError(
+                f"JWT_PRIVATE_KEY_PATH '{v}' does not exist or is not a file. "
+                "Generate a key using scripts/generate_keys.sh."
+            )
         return v
 
 
 @lru_cache
 def get_settings() -> Settings:
     return Settings()  # type: ignore[call-arg]
+
+
+@lru_cache
+def get_keystore() -> KeyStore:
+    settings = get_settings()
+    return load_keystore(
+        settings.jwt_private_key_path, settings.jwt_previous_public_key_path
+    )

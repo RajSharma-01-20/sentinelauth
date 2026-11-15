@@ -70,6 +70,21 @@ class Role(Base):
     name: Mapped[str] = mapped_column(String(32), unique=True)
 
 
+class OAuthClient(Base):
+    """Registered OpenID Connect relying party clients."""
+    __tablename__ = "oauth_clients"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    client_id: Mapped[str] = mapped_column(String(63), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    redirect_uris: Mapped[list[str]] = mapped_column(JSONB, default=list)  # exact-match list
+    is_public: Mapped[bool] = mapped_column(Boolean, default=True)         # PKCE mandatory
+    allowed_scopes: Mapped[list[str]] = mapped_column(
+        JSONB, default=lambda: ["openid", "profile", "email"]
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class User(TenantOwned, Base):
     __tablename__ = "users"
     __table_args__ = (
