@@ -153,6 +153,8 @@ not a managed identity service and must not receive real company accounts,
 production credentials, or personal data. Keep the demo isolated from customer
 systems and rotate its signing key if it is ever exposed.
 
+For an AWS-hosted portfolio demo, see [deploy/aws/README.md](deploy/aws/README.md) and the CloudFormation starter stack. It provisions an EC2 host with encrypted storage and Systems Manager access; domain setup and starting the public stack are operator steps.
+
 For a small Linux host with a domain whose DNS points to that host:
 
 1. Generate a fresh key and strong database/cache/demo passwords. Keep `.env`

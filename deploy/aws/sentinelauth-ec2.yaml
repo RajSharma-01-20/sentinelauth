@@ -1,0 +1,168 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Single-instance SentinelAuth portfolio demo on EC2 with private admin access through Systems Manager.
+Parameters:
+  InstanceType:
+    Type: String
+    Default: t3.small
+    AllowedValues: [t3.small, t3.medium]
+    Description: Review regional EC2 pricing before deployment.
+  SecretArn:
+    Type: String
+    Description: ARN of a same-region Secrets Manager secret containing POSTGRES_PASSWORD, REDIS_PASSWORD, and DEMO_PASSWORD as 32-character hex values.
+  RepositoryRef:
+    Type: String
+    Default: main
+    AllowedPattern: '^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$'
+    ConstraintDescription: Use a branch or tag name with letters, digits, dots, underscores, slashes, and hyphens.
+    Description: Git ref to deploy from the public SentinelAuth repository.
+  RootVolumeSize:
+    Type: Number
+    Default: 30
+    MinValue: 20
+    MaxValue: 100
+Resources:
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{Key: Name, Value: !Sub '${AWS::StackName}-vpc'}]
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.42.1.0/24
+      MapPublicIpOnLaunch: true
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags: [{Key: Name, Value: !Sub '${AWS::StackName}-public'}]
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+  SubnetRouteAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+  WebSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Public web traffic only; administer through SSM, never SSH.
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0}
+        - {IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0}
+      SecurityGroupEgress:
+        - {IpProtocol: '-1', CidrIp: 0.0.0.0/0}
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: ReadDemoSecret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref SecretArn
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+  Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Sub '{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}'
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfile
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds: [!Ref WebSecurityGroup]
+      MetadataOptions:
+        HttpEndpoint: enabled
+        HttpTokens: required
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeSize: !Ref RootVolumeSize
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: true
+      Tags: [{Key: Name, Value: !Sub '${AWS::StackName}-sentinelauth'}]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          exec > >(tee /var/log/sentinelauth-bootstrap.log | logger -t user-data -s 2>/dev/console) 2>&1
+          dnf -y install git awscli-2 dnf-plugins-core openssl
+          dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
+          dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+          systemctl enable --now docker
+          usermod -aG docker ec2-user
+          mkdir -p /opt/sentinelauth
+          git clone --depth 1 --branch '${RepositoryRef}' https://github.com/RajSharma-01-20/SentinelAuth.git /opt/sentinelauth
+          cd /opt/sentinelauth
+          mkdir -p keys
+          openssl genrsa -out keys/jwt_private.pem 3072
+          chown 10001:10001 keys/jwt_private.pem
+          chmod 0400 keys/jwt_private.pem
+          aws secretsmanager get-secret-value --secret-id '${SecretArn}' --query SecretString --output text > /root/sentinelauth-secret.json
+          chmod 0600 /root/sentinelauth-secret.json
+          python3 - <<'PY'
+          import json, pathlib
+          secret = json.loads(pathlib.Path('/root/sentinelauth-secret.json').read_text())
+          required = ('POSTGRES_PASSWORD', 'REDIS_PASSWORD', 'DEMO_PASSWORD')
+          for key in required:
+              value = secret.get(key, '')
+              if len(value) != 32 or any(c not in '0123456789abcdefABCDEF' for c in value):
+                  raise SystemExit(f'{key} must be a 32-character hexadecimal secret')
+          env = {
+              **{key: secret[key] for key in required},
+              'APP_ENV': 'demo', 'SEED_DEMO_DATA': 'true', 'ENABLE_DOCS': 'false',
+              'AUDIT_RETENTION_DAYS': '30', 'PUBLIC_HOST': 'CHANGE_ME_DOMAIN',
+              'JWT_ISSUER': 'https://CHANGE_ME_DOMAIN',
+              'CONSOLE_REDIRECT_URI': 'https://CHANGE_ME_DOMAIN/callback',
+              'JWT_AUDIENCE': 'sentinelauth-api'
+          }
+          pathlib.Path('/opt/sentinelauth/.env').write_text(''.join(f'{k}={v}\n' for k, v in env.items()))
+          pathlib.Path('/opt/sentinelauth/.env').chmod(0o600)
+          PY
+          rm -f /root/sentinelauth-secret.json
+          # Set the real hostname in .env after assigning the Elastic IP.
+  ElasticIp:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref Instance
+Outputs:
+  PublicIp:
+    Description: Point your domain's A record here, then set PUBLIC_HOST/JWT_ISSUER in /opt/sentinelauth/.env.
+    Value: !Ref ElasticIp
+  InstanceId:
+    Value: !Ref Instance
+  SsmInstructions:
+    Value: !Sub 'Connect to ${Instance} using Systems Manager Session Manager; no SSH port is open.'
+
+
