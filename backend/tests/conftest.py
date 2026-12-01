@@ -64,8 +64,13 @@ def generate_pkce() -> tuple[str, str]:
 
 @pytest_asyncio.fixture(scope="session")
 async def client():
+    from models import Base, engine
     from main import app
 
+    # Tests initialize their isolated test database directly; runtime startup
+    # uses Alembic migrations and never calls create_all.
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
     async with app.router.lifespan_context(app):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
             yield c
@@ -93,7 +98,7 @@ async def oidc_flow(
     code_challenge_method: str = "S256",
     state: str | None = None,
     nonce: str | None = None,
-    scope: str = "openid profile email",
+    scope: str = "openid profile email roles",
 ):
     """Execute the full OIDC Authorization Code Flow with PKCE programmatically."""
     if not code_verifier or not code_challenge:

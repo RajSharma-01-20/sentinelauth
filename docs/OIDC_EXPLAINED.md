@@ -28,7 +28,7 @@ sequenceDiagram
     participant API as SentinelAuth API (/api/*)
 
     Note over SPA: 1. Generate code_verifier (64 chars)<br/>2. Compute code_challenge = base64url(sha256(verifier))<br/>3. Generate state & nonce<br/>4. Store verifier, state, nonce in sessionStorage
-    SPA->>OP: GET /oauth2/authorize?client_id=...&redirect_uri=...&scope=openid profile email&code_challenge=...&code_challenge_method=S256&state=...&nonce=...&tenant=acme-kk
+    SPA->>OP: GET /oauth2/authorize?client_id=...&redirect_uri=...&scope=openid profile email roles&code_challenge=...&code_challenge_method=S256&state=...&nonce=...&tenant=acme-kk
     Note over OP: 5. Exact-match client_id and redirect_uri.<br/>If mismatch: show error page (NEVER redirect).<br/>Bind params to short-lived CSRF session.
     OP-->>User: Render Server-Side Login Page (Dark Slate UI + CSRF token)
 
@@ -41,7 +41,7 @@ sequenceDiagram
     Note over OP: 10. Atomic GETDEL of code from Redis.<br/>If missing: check replay record & revoke issued token.<br/>11. Verify PKCE: base64url(sha256(verifier)) == challenge.<br/>12. Issue RS256 Access Token (aud=API) & ID Token (aud=client_id).
     OP-->>SPA: 200 OK: { access_token, id_token, token_type: "Bearer", expires_in: 900 }
 
-    Note over SPA: 13. Verify ID token nonce & aud.<br/>14. Strip code from URL.<br/>15. Hold tokens in memory only (never localStorage).
+    Note over SPA: 13. Verify ID token RS256 signature, issuer, audience, time and nonce.<br/>14. Strip code from URL.<br/>15. Hold tokens in memory only (never localStorage).
     SPA->>API: GET /api/users (Authorization: Bearer <access_token>)
     Note over API: 16. RevocationMiddleware checks signature via JWKS,<br/>checks Redis revocation blocklist, binds tenant DB session.
     API-->>SPA: 200 OK: [ users in tenant ]
@@ -139,3 +139,4 @@ Tokens in URL fragments or query parameters are exposed to browser history, prox
 
 #### 10. How does the live audit stream handle session revocation in real-time?
 > **Answer:** The SSE endpoint (`/api/audit/stream`) outlives individual HTTP request cycles. Every 5 seconds, the streaming generator explicitly re-checks the token expiration and queries Redis `is_revoked(principal.jti, principal.user_id, principal.iat)`. If the session or user was revoked, the stream emits an `event: terminated` frame, breaks the loop, and unsubscribes from the Redis pub/sub channel immediately.
+

@@ -5,7 +5,34 @@
 @layer base {
   html, body, #root { height: 100%; }
   html { color-scheme: dark; }
-  body { @apply bg-slate-900 font-sans text-sm text-slate-200 antialiased; }
-  :focus-visible { outline: 2px solid theme("colors.sky.400"); outline-offset: 2px; }
-  ::selection { background: theme("colors.sky.500 / 35%"); }
+  body {
+    @apply font-sans text-sm antialiased;
+    color: #e8edf3;
+    background-color: #111a22;
+    background-image: radial-gradient(ellipse at 82% 4%, rgba(26, 94, 92, .13), transparent 34%),
+      linear-gradient(90deg, rgba(226,232,240,.025) 1px, transparent 1px),
+      linear-gradient(rgba(226,232,240,.025) 1px, transparent 1px);
+    background-size: auto, 42px 42px, 42px 42px;
+  }
+  :focus-visible { outline: 2px solid #73d4bb; outline-offset: 3px; }
+  ::selection { background: rgba(115, 212, 187, .3); }
+  button, input { transition: border-color .16s ease, background-color .16s ease, color .16s ease; }
+}
+
+@layer components {
+  .auth-shell { background: rgba(15, 24, 32, .92); border-color: rgba(150, 170, 184, .16); }
+  .auth-rail { background: #121d25; border-color: rgba(150, 170, 184, .16); }
+  .auth-main { background: linear-gradient(145deg, rgba(19,31,39,.94), rgba(17,26,34,.96)); }
+  .auth-eyebrow { color: #83d5be; font: 600 10px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .16em; text-transform: uppercase; }
+  .auth-panel { border: 1px solid rgba(160,180,194,.16); border-radius: 8px; background: rgba(25,38,47,.82); box-shadow: 0 12px 30px rgba(0,0,0,.12); }
+  .auth-nav-active { color: #9be4cf; background: rgba(88,166,144,.13); box-shadow: inset 2px 0 #73d4bb; }
+  .auth-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+  .auth-grid { background-image: linear-gradient(rgba(155,228,207,.07) 1px, transparent 1px), linear-gradient(90deg, rgba(155,228,207,.07) 1px, transparent 1px); background-size: 16px 16px; }
+}
+
+@media (max-width: 700px) {
+  .auth-sidebar-label { display: none; }
+  .auth-sidebar { width: 4.25rem; }
+  .auth-topbar { padding-inline: .9rem; }
+  .auth-content { padding: 1rem; }
 }

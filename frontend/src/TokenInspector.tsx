@@ -70,7 +70,7 @@ export default function TokenInspector() {
   return (
     <div className="mx-auto w-full max-w-4xl space-y-6">
       <PageHeader title="Token inspector">
-        The cryptographic tokens behind this session, decoded in your browser. Asymmetric RS256 signatures are verified with public keys from the JWKS endpoint.
+        Inspect the signed credentials issued for this session. The ID token signature and OIDC claims are checked against this provider’s JWKS before sign-in completes.
       </PageHeader>
 
       {/* Access Token Countdown */}

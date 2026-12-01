@@ -10,6 +10,7 @@ Security properties:
 """
 import base64
 import hashlib
+from html import escape
 import hmac
 import json
 import logging
@@ -17,6 +18,7 @@ import re
 import secrets
 import time
 import uuid
+from urllib.parse import urlencode, urlsplit, urlunsplit, parse_qsl
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
@@ -42,6 +44,20 @@ router = APIRouter(tags=["oidc"])
 PKCE_VERIFIER_REGEX = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
 
 
+def _build_redirect_url(uri: str, **params: str) -> str:
+    parts = urlsplit(uri)
+    # OAuth response parameters replace any registered URI values of the same
+    # name while preserving unrelated application query parameters.
+    query = [(key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
+             if key not in params]
+    query.extend(params.items())
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+
+def _redirect_with_params(uri: str, **params: str) -> RedirectResponse:
+    return RedirectResponse(_build_redirect_url(uri, **params), status_code=status.HTTP_302_FOUND)
+
+
 def _b64url_sha256(val: str) -> str:
     digest = hashlib.sha256(val.encode("ascii")).digest()
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
@@ -49,6 +65,8 @@ def _b64url_sha256(val: str) -> str:
 
 def _render_error_page(title: str, detail: str, code: int = 400) -> HTMLResponse:
     """Error page shown when client_id or redirect_uri is invalid. MUST NEVER REDIRECT."""
+    safe_title = escape(title, quote=True)
+    safe_detail = escape(detail, quote=True)
     html = f"""<!doctype html>
 <html lang="en" class="dark">
 <head>
@@ -64,8 +82,8 @@ def _render_error_page(title: str, detail: str, code: int = 400) -> HTMLResponse
 </head>
 <body>
   <div class="card">
-    <h1>{title}</h1>
-    <p>{detail}</p>
+    <h1>{safe_title}</h1>
+    <p>{safe_detail}</p>
   </div>
 </body>
 </html>"""
@@ -85,61 +103,131 @@ def _render_login_page(
     tenant_slug: str,
     csrf_token: str,
     error: str | None = None,
+    email: str = "",
 ) -> HTMLResponse:
-    """Render the server-side login page matching the console's dark/slate styling."""
+    """Render the first-party SentinelAuth tenant sign-in experience."""
+    tenant_name = escape(tenant_name, quote=True)
+    tenant_slug = escape(tenant_slug, quote=True)
+    csrf_token = escape(csrf_token, quote=True)
+    email = escape(email, quote=True)
     error_html = (
-        f'<div style="background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3); color: #fca5a5; padding: 0.5rem 0.75rem; border-radius: 0.25rem; font-size: 0.875rem; margin-bottom: 1rem;">{error}</div>'
+        f'<div class="login-error" role="alert"><span class="error-mark" aria-hidden="true">!</span><span>{escape(error, quote=True)}</span></div>'
         if error
         else ""
     )
+    styles = """
+      :root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; color: #e8edf3; background: #111a22; }
+      * { box-sizing: border-box; }
+      body { min-height: 100vh; margin: 0; background-color: #111a22; background-image: linear-gradient(rgba(226,232,240,.025) 1px, transparent 1px), linear-gradient(90deg, rgba(226,232,240,.025) 1px, transparent 1px); background-size: 40px 40px; }
+      button, input { font: inherit; }
+      .page { width: min(1080px, calc(100% - 48px)); min-height: 100vh; margin: 0 auto; display: flex; flex-direction: column; }
+      .topbar { height: 72px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(160,180,194,.16); }
+      .brand { display: flex; align-items: center; gap: 11px; }
+      .brand-mark { display: grid; place-items: center; width: 36px; height: 36px; border: 1px solid rgba(115,212,187,.25); border-radius: 8px; color: #83d5be; background: rgba(115,212,187,.06); }
+      .brand-mark svg { width: 19px; height: 19px; }
+      .brand-name { display: block; color: #f1f5f7; font-size: 14px; font-weight: 650; letter-spacing: -.02em; }
+      .brand-caption, .eyebrow { color: #83d5be; font: 600 9px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .15em; text-transform: uppercase; }
+      .top-status { display: flex; align-items: center; gap: 9px; color: #9aaab4; font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .06em; }
+      .status-dot { width: 7px; height: 7px; border-radius: 50%; background: #73d4bb; }
+      .content { flex: 1; display: grid; grid-template-columns: minmax(220px, .9fr) minmax(310px, 1.1fr); align-items: center; gap: clamp(32px, 7vw, 88px); padding: 48px 0; }
+      .intro { max-width: 410px; }
+      .eyebrow { margin: 0 0 18px; }
+      h1 { margin: 0; color: #eff4f6; font-size: clamp(27px, 3.8vw, 42px); line-height: 1.12; letter-spacing: -.045em; font-weight: 620; }
+      .intro-copy { max-width: 390px; margin: 17px 0 28px; color: #9aaab4; font-size: 14px; line-height: 1.75; }
+      .flow { border-top: 1px solid rgba(160,180,194,.16); }
+      .flow-row { min-height: 53px; display: grid; grid-template-columns: 31px 1fr auto; align-items: center; gap: 10px; border-bottom: 1px solid rgba(160,180,194,.13); }
+      .flow-number { color: #71828d; font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .flow-label { color: #d9e2e7; font-size: 12px; }
+      .flow-state { color: #83d5be; font: 9px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .08em; text-transform: uppercase; }
+      .login-card { border: 1px solid rgba(160,180,194,.2); border-radius: 9px; background: #17232c; padding: clamp(22px, 3.8vw, 36px); }
+      .card-head { margin-bottom: 23px; }
+      .card-title { margin: 0; color: #edf3f5; font-size: 21px; line-height: 1.25; letter-spacing: -.03em; font-weight: 600; }
+      .card-copy { margin: 8px 0 0; color: #91a1ab; font-size: 12px; line-height: 1.6; }
+      .tenant { display: flex; align-items: center; gap: 12px; min-height: 57px; margin-bottom: 22px; padding: 10px 12px; border: 1px solid rgba(160,180,194,.16); border-radius: 6px; background: rgba(9,17,23,.35); }
+      .tenant-icon { display: grid; place-items: center; width: 30px; height: 30px; flex: 0 0 auto; color: #83d5be; border: 1px solid rgba(115,212,187,.2); border-radius: 5px; }
+      .tenant-icon svg { width: 15px; height: 15px; }
+      .tenant-meta { min-width: 0; }
+      .tenant-label { display: block; margin-bottom: 3px; color: #748692; font: 9px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .12em; text-transform: uppercase; }
+      .tenant-name { display: block; overflow: hidden; color: #e6edf0; font-size: 12px; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
+      .tenant-slug { margin-left: auto; flex: 0 0 auto; padding: 4px 6px; border: 1px solid rgba(160,180,194,.14); border-radius: 4px; color: #91a1ab; font: 9px ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .field { margin-bottom: 16px; }
+      label { display: flex; justify-content: space-between; margin-bottom: 7px; color: #c3cdd2; font-size: 11px; font-weight: 550; }
+      .field-hint { color: #6f818c; font: 9px ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 400; }
+      input { width: 100%; height: 43px; padding: 0 12px; border: 1px solid #344650; border-radius: 5px; outline: none; background: #0e171e; color: #ecf2f4; font-size: 13px; }
+      input::placeholder { color: #657681; }
+      input:focus { border-color: #73d4bb; box-shadow: 0 0 0 3px rgba(115,212,187,.09); }
+      .login-error { display: flex; align-items: flex-start; gap: 9px; margin: -5px 0 16px; padding: 10px 11px; border: 1px solid rgba(238,130,130,.25); border-radius: 5px; background: rgba(125,40,48,.13); color: #f0aaaa; font-size: 11px; line-height: 1.5; }
+      .error-mark { display: grid; place-items: center; width: 16px; height: 16px; flex: 0 0 auto; border: 1px solid rgba(238,130,130,.45); border-radius: 50%; font: 600 10px ui-monospace, monospace; }
+      .submit { width: 100%; height: 43px; display: flex; align-items: center; justify-content: space-between; margin-top: 21px; padding: 0 14px; border: 1px solid rgba(115,212,187,.25); border-radius: 5px; background: #73d4bb; color: #10211e; cursor: pointer; font-size: 12px; font-weight: 650; }
+      .submit:hover { background: #8ce2cc; }
+      .submit:focus-visible { outline: 2px solid #d3fff2; outline-offset: 3px; }
+      .submit svg { width: 15px; height: 15px; }
+      .security-note { display: flex; justify-content: center; align-items: center; gap: 8px; margin-top: 17px; color: #72838d; font: 9px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .04em; }
+      .security-note svg { width: 13px; height: 13px; color: #83d5be; }
+      .footer { display: flex; justify-content: space-between; padding: 15px 0 18px; border-top: 1px solid rgba(160,180,194,.13); color: #657681; font: 9px ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .07em; text-transform: uppercase; }
+      @media (max-width: 640px) { .page { width: min(100% - 32px, 440px); } .topbar { height: 62px; } .top-status { font-size: 9px; } .content { grid-template-columns: 1fr; gap: 25px; padding: 32px 0; } .intro { max-width: none; } .intro .eyebrow { margin-bottom: 10px; } h1 { max-width: 360px; font-size: 30px; } .intro-copy { margin: 10px 0 16px; font-size: 12px; } .flow-row { min-height: 43px; } .flow-label { font-size: 11px; } .login-card { padding: 22px; } .footer { gap: 10px; font-size: 8px; } }
+      @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; } }
+    """
     html = f"""<!doctype html>
 <html lang="en" class="dark">
 <head>
   <meta charset="utf-8">
-  <title>SentinelAuth - Sign in</title>
+  <title>SentinelAuth — Workspace sign-in</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <style>
-    * {{ box-sizing: border-box; }}
-    body {{ background: #0f172a; color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 1.5rem; }}
-    .card {{ background: rgba(30, 41, 59, 0.4); border: 1px solid #334155; padding: 1.5rem; border-radius: 0.375rem; width: 100%; max-width: 24rem; }}
-    .brand {{ display: flex; align-items: center; gap: 0.625rem; margin-bottom: 1.25rem; }}
-    .brand svg {{ width: 1.25rem; height: 1.25rem; color: #38bdf8; }}
-    .brand span {{ font-weight: 600; font-size: 1rem; color: #f8fafc; }}
-    .tenant-badge {{ display: inline-flex; align-items: center; gap: 0.375rem; background: rgba(15, 23, 42, 0.6); border: 1px solid #334155; padding: 0.25rem 0.5rem; border-radius: 0.25rem; font-size: 0.75rem; color: #94a3b8; margin-bottom: 1rem; }}
-    .field {{ margin-bottom: 0.875rem; }}
-    label {{ display: block; font-size: 0.875rem; color: #94a3b8; margin-bottom: 0.25rem; }}
-    input[type="email"], input[type="password"] {{ width: 100%; height: 2.25rem; background: rgba(2, 6, 23, 0.5); border: 1px solid #334155; border-radius: 0.25rem; padding: 0 0.75rem; color: #f8fafc; font-size: 0.875rem; outline: none; }}
-    input:focus {{ border-color: #38bdf8; }}
-    button {{ width: 100%; height: 2.25rem; background: #0ea5e9; color: #020617; font-weight: 500; font-size: 0.875rem; border: none; border-radius: 0.25rem; cursor: pointer; margin-top: 1.25rem; transition: background 0.15s; }}
-    button:hover {{ background: #38bdf8; }}
-  </style>
+  <meta name="theme-color" content="#111a22">
+  <style>{styles}</style>
 </head>
 <body>
-  <div class="card">
-    <div class="brand">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-      </svg>
-      <span>SentinelAuth</span>
-    </div>
-    <div class="tenant-badge">
-      <span>Tenant:</span>
-      <strong style="color: #cbd5e1;">{tenant_name}</strong>
-      <code>({tenant_slug})</code>
-    </div>
-    {error_html}
-    <form method="POST" action="/oauth2/authorize">
-      <input type="hidden" name="csrf_token" value="{csrf_token}">
-      <div class="field">
-        <label for="email">Email</label>
-        <input type="email" id="email" name="email" required autocomplete="username" autofocus>
+  <div class="page">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
+        <span><span class="brand-name">SentinelAuth</span><span class="brand-caption">Identity control plane</span></span>
       </div>
-      <div class="field">
-        <label for="password">Password</label>
-        <input type="password" id="password" name="password" required autocomplete="current-password">
-      </div>
-      <button type="submit">Sign in</button>
-    </form>
+      <div class="top-status"><span class="status-dot" aria-hidden="true"></span>IDENTITY SERVICE READY</div>
+    </header>
+
+    <main class="content">
+      <section class="intro" aria-labelledby="intro-title">
+        <p class="eyebrow">Identity operations / sign-in</p>
+        <h1 id="intro-title">Access starts with the right identity.</h1>
+        <p class="intro-copy">Authenticate inside your organization’s boundary. SentinelAuth verifies your account before issuing a short-lived session for this workspace.</p>
+        <div class="flow" aria-label="Sign-in protections">
+          <div class="flow-row"><span class="flow-number">01</span><span class="flow-label">Organization context matched</span><span class="flow-state">Verified</span></div>
+          <div class="flow-row"><span class="flow-number">02</span><span class="flow-label">Authorization code protected with PKCE</span><span class="flow-state">S256</span></div>
+          <div class="flow-row"><span class="flow-number">03</span><span class="flow-label">Access session lifetime</span><span class="flow-state">15 minutes</span></div>
+        </div>
+      </section>
+
+      <section class="login-card" aria-labelledby="signin-title">
+        <div class="card-head">
+          <p class="eyebrow">Workspace authentication</p>
+          <h2 class="card-title" id="signin-title">Sign in to continue</h2>
+          <p class="card-copy">Use your organization account to access the SentinelAuth console.</p>
+        </div>
+        <div class="tenant">
+          <span class="tenant-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 9h.01M15 9h.01M9 13h.01M15 13h.01M10 21v-4h4v4"/></svg></span>
+          <span class="tenant-meta"><span class="tenant-label">Active organization</span><span class="tenant-name">{tenant_name}</span></span>
+          <code class="tenant-slug">{tenant_slug}</code>
+        </div>
+        {error_html}
+        <form method="POST" action="/oauth2/authorize" autocomplete="on">
+          <input type="hidden" name="csrf_token" value="{csrf_token}">
+          <div class="field">
+            <label for="email">Work email <span class="field-hint">ACCOUNT ID</span></label>
+            <input type="email" id="email" name="email" value="{email}" placeholder="name@company.com" required autocomplete="username" autofocus>
+          </div>
+          <div class="field">
+            <label for="password">Password <span class="field-hint">PRIVATE</span></label>
+            <input type="password" id="password" name="password" placeholder="Enter your password" required autocomplete="current-password">
+          </div>
+          <button class="submit" type="submit"><span>Authenticate securely</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+        </form>
+        <div class="security-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3"/></svg>Credentials stay within the verified sign-in flow</div>
+      </section>
+    </main>
+
+    <footer class="footer"><span>SentinelAuth / Access gateway</span><span>Tenant-bound · PKCE protected</span></footer>
   </div>
 </body>
 </html>"""
@@ -173,7 +261,8 @@ async def openid_configuration() -> JSONResponse:
             "code_challenge_methods_supported": ["S256"],
             "id_token_signing_alg_values_supported": ["RS256"],
             "subject_types_supported": ["public"],
-            "scopes_supported": ["openid", "profile", "email"],
+            "scopes_supported": ["openid", "profile", "email", "roles"],
+            "claims_supported": ["sub", "email", "name", "role", "tenant_id", "tenant_slug", "tenant_name"],
             "token_endpoint_auth_methods_supported": ["none"],
         },
         headers={"Cache-Control": "public, max-age=3600"},
@@ -228,30 +317,21 @@ async def authorize_get(
 
         # After client and redirect_uri are vetted, error responses can safely redirect
         if response_type != "code":
-            return RedirectResponse(
-                f"{redirect_uri}?error=unsupported_response_type&state={state}",
-                status_code=status.HTTP_302_FOUND,
-            )
+            return _redirect_with_params(redirect_uri, error="unsupported_response_type", state=state)
 
         scopes = set(scope.split())
-        if "openid" not in scopes:
-            return RedirectResponse(
-                f"{redirect_uri}?error=invalid_scope&error_description=Scope+must+include+openid&state={state}",
-                status_code=status.HTTP_302_FOUND,
-            )
+        if "openid" not in scopes or not scopes.issubset(set(client.allowed_scopes or [])):
+            return _redirect_with_params(redirect_uri, error="invalid_scope",
+                                         error_description="Requested scope is not allowed", state=state)
 
         # PKCE S256 mandatory; plain strictly prohibited
         if code_challenge_method != "S256" or not code_challenge:
-            return RedirectResponse(
-                f"{redirect_uri}?error=invalid_request&error_description=Only+PKCE+S256+is+supported&state={state}",
-                status_code=status.HTTP_302_FOUND,
-            )
+            return _redirect_with_params(redirect_uri, error="invalid_request",
+                                         error_description="Only PKCE S256 is supported", state=state)
 
         if not state or not nonce:
-            return RedirectResponse(
-                f"{redirect_uri}?error=invalid_request&error_description=Missing+state+or+nonce&state={state}",
-                status_code=status.HTTP_302_FOUND,
-            )
+            return _redirect_with_params(redirect_uri, error="invalid_request",
+                                         error_description="Missing state or nonce", state=state)
 
         tenant_obj = await db.scalar(
             select(Tenant).where(Tenant.slug == tenant_slug, Tenant.is_active.is_(True))
@@ -336,6 +416,7 @@ async def authorize_post(
                 auth_req["tenant_slug"],
                 csrf_token,
                 error="Invalid tenant, email or password.",
+                email=email_clean,
             )
 
         # Success: consume the CSRF session
@@ -372,7 +453,7 @@ async def authorize_post(
         redirect_uri = auth_req["redirect_uri"]
         state = auth_req["state"]
         return RedirectResponse(
-            f"{redirect_uri}?code={code}&state={state}",
+            _build_redirect_url(redirect_uri, code=code, state=state),
             status_code=status.HTTP_302_FOUND,
         )
 
@@ -487,6 +568,7 @@ async def token_endpoint(
             client_id=client_id,
             nonce=code_payload["nonce"],
             auth_time=code_payload["auth_time"],
+            scope=code_payload.get("scope", "openid"),
         )
 
         # Store consumed code record for replay detection (TTL: token lifetime)
@@ -518,12 +600,16 @@ async def token_endpoint(
 # --------------------------------------------------------------------------- #
 @router.get("/oauth2/userinfo")
 async def userinfo(principal: Principal = Depends(get_principal)) -> dict:
-    """OIDC UserInfo endpoint: returns claims verified from the Bearer access token."""
-    return {
-        "sub": str(principal.user_id),
-        "email": principal.email,
-        "name": principal.email.split("@")[0],
-        "role": principal.role,
-        "tenant_id": str(principal.tenant_id),
-        "tenant_slug": principal.tenant_slug,
-    }
+    """Return only the user claims authorized by the access token's scopes."""
+    scopes = set(principal.scope.split())
+    claims = {"sub": str(principal.user_id)}
+    if "email" in scopes and principal.email:
+        claims["email"] = principal.email
+    if "profile" in scopes:
+        claims.update({"name": principal.name,
+                       "tenant_id": str(principal.tenant_id),
+                       "tenant_slug": principal.tenant_slug,
+                       "tenant_name": principal.tenant_name})
+    if "roles" in scopes and principal.role:
+        claims["role"] = principal.role
+    return claims

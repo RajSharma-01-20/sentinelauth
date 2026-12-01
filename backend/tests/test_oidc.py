@@ -6,12 +6,13 @@ import hashlib
 import json
 import secrets
 import urllib.parse
+import pytest
 
 import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from conftest import CLIENT_ID, REDIRECT_URI, bearer, generate_pkce, oidc_flow, token_for
+from conftest import CLIENT_ID, PASSWORD, REDIRECT_URI, TEST_PRIV_KEY, bearer, generate_pkce, oidc_flow, token_for
 
 
 async def test_discovery_endpoint(client):
@@ -166,6 +167,13 @@ async def test_authorize_rejects_plain_pkce_and_missing_params(client):
     assert res_no_oidc.status_code == 302
     assert "error=invalid_scope" in res_no_oidc.headers["location"]
 
+    unregistered = dict(base_params, scope="openid admin:all")
+    res_unregistered = await client.get(
+        "/oauth2/authorize", params=unregistered, follow_redirects=False
+    )
+    assert res_unregistered.status_code == 302
+    assert "error=invalid_scope" in res_unregistered.headers["location"]
+
 
 async def test_authorize_rejects_unknown_tenant(client):
     _, cc = generate_pkce()
@@ -260,3 +268,101 @@ async def test_id_token_and_access_token_distinction(client):
     # CRITICAL: An ID token must NEVER be accepted as an access token
     res = await client.get("/api/users", headers=bearer(id_token))
     assert res.status_code == 401
+
+
+async def test_requested_scopes_limit_id_token_and_userinfo_claims(client):
+    token_res, _, _ = await oidc_flow(
+        client, "acme-kk", "admin@acme.co.jp", scope="openid"
+    )
+    assert token_res.status_code == 200
+    tokens = token_res.json()
+    id_claims = jwt.decode(tokens["id_token"], options={"verify_signature": False})
+    assert "email" not in id_claims and "name" not in id_claims
+    access_claims = jwt.decode(tokens["access_token"], options={"verify_signature": False})
+    assert "email" not in access_claims and "name" not in access_claims and "role" not in access_claims
+
+    info = await client.get("/oauth2/userinfo", headers=bearer(tokens["access_token"]))
+    assert info.status_code == 200
+    assert set(info.json()) == {"sub"}
+
+    email_res, _, _ = await oidc_flow(
+        client, "acme-kk", "admin@acme.co.jp", scope="openid email"
+    )
+    email_token = email_res.json()["access_token"]
+    email_claims = await client.get("/oauth2/userinfo", headers=bearer(email_token))
+    assert set(email_claims.json()) == {"sub", "email"}
+
+    profile_res, _, _ = await oidc_flow(
+        client, "acme-kk", "admin@acme.co.jp", scope="openid profile roles"
+    )
+    profile_claims = jwt.decode(profile_res.json()["id_token"], options={"verify_signature": False})
+    assert profile_claims["name"] == "Aiko Tanaka"
+    assert profile_claims["role"] == "Admin"
+    assert "email" not in profile_claims
+
+
+async def test_success_redirect_preserves_query_and_encodes_state(client):
+    from sqlalchemy import select
+    from models import OAuthClient, SessionLocal
+
+    redirect = f"{REDIRECT_URI}?from=demo&mode=compact"
+    async with SessionLocal() as db:
+        app_client = await db.scalar(select(OAuthClient).where(OAuthClient.client_id == CLIENT_ID))
+        original = list(app_client.redirect_uris)
+        app_client.redirect_uris = [*original, redirect]
+        await db.commit()
+
+    try:
+        state = "state&extra=must-not-be-a-parameter"
+        _, challenge = generate_pkce()
+        params = {
+            "response_type": "code", "client_id": CLIENT_ID,
+            "redirect_uri": redirect, "scope": "openid profile email",
+            "state": state, "nonce": "query-test-nonce",
+            "code_challenge": challenge, "code_challenge_method": "S256",
+            "tenant": "acme-kk",
+        }
+        page = await client.get("/oauth2/authorize", params=params)
+        import re
+        match = re.search(r'name="csrf_token"\s+value="([^"]+)"', page.text)
+        assert match
+        csrf = match.group(1)
+        login = await client.post("/oauth2/authorize", data={
+            "csrf_token": csrf, "email": "admin@acme.co.jp", "password": PASSWORD,
+        }, follow_redirects=False)
+        parts = urllib.parse.urlsplit(login.headers["location"])
+        query = urllib.parse.parse_qs(parts.query)
+        assert parts.path == "/callback"
+        assert query["from"] == ["demo"] and query["mode"] == ["compact"]
+        assert query["state"] == [state]
+        assert "extra" not in query
+        assert "code" in query
+    finally:
+        async with SessionLocal() as db:
+            app_client = await db.scalar(select(OAuthClient).where(OAuthClient.client_id == CLIENT_ID))
+            app_client.redirect_uris = original
+            await db.commit()
+
+
+async def test_demo_settings_require_https_and_strong_service_secrets():
+    from pydantic import ValidationError
+    from config import Settings
+    secure = {
+        "database_url": "postgresql+asyncpg://sentinel:" + "a" * 40 + "@db/sentinelauth",
+        "redis_url": "redis://:" + "b" * 40 + "@cache:6379/0",
+        "jwt_private_key_path": str(TEST_PRIV_KEY),
+        "app_env": "demo",
+        "jwt_issuer": "https://demo.example.com",
+        "console_redirect_uri": "https://demo.example.com/callback",
+        "public_host": "demo.example.com",
+    }
+    Settings(_env_file=None, **secure)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{**secure, "seed_demo_data": True, "demo_password": "short-password"})
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{**secure, "jwt_issuer": "http://demo.example.com"})
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{**secure, "public_host": "other.example.com"})
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{**secure, "app_env": "production", "seed_demo_data": True})
+

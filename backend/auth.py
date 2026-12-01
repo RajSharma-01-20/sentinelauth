@@ -67,7 +67,7 @@ async def verify_password(stored_hash: str, password: str) -> bool:
 # JWT (RS256 with key rotation via JWKS)
 # --------------------------------------------------------------------------- #
 def issue_access_token(
-    user: User, tenant: Tenant, scope: str = "openid profile email"
+    user: User, tenant: Tenant, scope: str = "openid profile email roles"
 ) -> tuple[str, dict]:
     """Issue a tenant-bound access token signed with the current RSA private key."""
     keystore = get_keystore()
@@ -77,18 +77,21 @@ def issue_access_token(
         "aud": settings.jwt_audience,
         "sub": str(user.id),
         "tid": str(user.tenant_id),             # tenant comes from the token, never the client
-        "role": user.role.name,
         "jti": uuid.uuid4().hex,                # unique id = the revocation handle
         "iat": now,
         "exp": now + settings.access_token_ttl_seconds,
         "token_use": "access",
         "scope": scope,
         # Display-only convenience claims for the UI.
-        "email": user.email,
-        "name": user.display_name,
-        "tenant_slug": tenant.slug,
-        "tenant_name": tenant.name,
     }
+    scopes = set(scope.split())
+    if "email" in scopes:
+        claims["email"] = user.email
+    if "profile" in scopes:
+        claims.update({"name": user.display_name, "tenant_slug": tenant.slug,
+                       "tenant_name": tenant.name})
+    if "roles" in scopes:
+        claims["role"] = user.role.name
     token = jwt.encode(
         claims,
         keystore.private_key,
@@ -104,6 +107,7 @@ def issue_id_token(
     client_id: str,
     nonce: str,
     auth_time: int,
+    scope: str,
 ) -> tuple[str, dict]:
     """Issue an OIDC ID token with aud=client_id and the client's nonce."""
     keystore = get_keystore()
@@ -117,11 +121,15 @@ def issue_id_token(
         "auth_time": auth_time,
         "nonce": nonce,
         "token_use": "id",
-        "email": user.email,
-        "name": user.display_name,
-        "tenant_slug": tenant.slug,
-        "tenant_name": tenant.name,
     }
+    scopes = set(scope.split())
+    if "email" in scopes:
+        claims["email"] = user.email
+    if "profile" in scopes:
+        claims.update({"name": user.display_name, "tenant_slug": tenant.slug,
+                       "tenant_name": tenant.name})
+    if "roles" in scopes:
+        claims["role"] = user.role.name
     token = jwt.encode(
         claims,
         keystore.private_key,
@@ -160,10 +168,10 @@ def decode_token(token: str) -> dict:
         algorithms=[JWT_ALG],
         audience=settings.jwt_audience,
         issuer=settings.jwt_issuer,
-        options={"require": ["exp", "iat", "jti", "sub", "tid", "role"]},
+        options={"require": ["exp", "iat", "jti", "sub", "tid", "token_use"]},
     )
-    if claims.get("token_use") == "id":
-        raise jwt.PyJWTError("ID token cannot be used as an access token")
+    if claims.get("token_use") != "access":
+        raise jwt.PyJWTError("Token is not an access token")
 
     return claims
 
@@ -304,19 +312,25 @@ class Principal:
     iat: int
     exp: int
     email: str
+    name: str
     tenant_slug: str
+    tenant_name: str
+    scope: str
 
     @classmethod
     def from_claims(cls, c: dict) -> "Principal":
         return cls(
             user_id=uuid.UUID(c["sub"]),
             tenant_id=uuid.UUID(c["tid"]),
-            role=c["role"],
+            role=c.get("role", ""),
             jti=c["jti"],
             iat=int(c["iat"]),
             exp=int(c["exp"]),
             email=c.get("email", ""),
+            name=c.get("name", ""),
             tenant_slug=c.get("tenant_slug", ""),
+            tenant_name=c.get("tenant_name", ""),
+            scope=c.get("scope", ""),
         )
 
 

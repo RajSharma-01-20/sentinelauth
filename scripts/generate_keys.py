@@ -4,6 +4,7 @@ Uses the cryptography library (already installed in requirements.txt) to generat
 a 2048-bit RSA keypair without requiring OpenSSL CLI.
 """
 from pathlib import Path
+import os
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -26,6 +27,8 @@ else:
             encryption_algorithm=serialization.NoEncryption(),
         )
     )
+    if os.name != "nt":
+        os.chmod(priv_path, 0o600)
     pub_path.write_bytes(
         key.public_key().public_bytes(
             encoding=serialization.Encoding.PEM,
@@ -34,3 +37,4 @@ else:
     )
     print(f"Created: {priv_path}")
     print(f"Created: {pub_path}")
+

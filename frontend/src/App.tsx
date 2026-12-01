@@ -41,10 +41,15 @@ function SignIn() {
   return (
     <main className="flex min-h-full items-center justify-center p-6">
       <form onSubmit={submit} className="w-full max-w-sm rounded-md border border-slate-700 bg-slate-800/40 p-6">
-        <div className="mb-5 flex items-center gap-2.5">
-          <Shield className="h-5 w-5 text-sky-400" aria-hidden />
-          <span className="text-base font-semibold text-slate-100">SentinelAuth</span>
+        <div className="mb-8 flex items-center gap-3">
+          <span className="auth-grid flex h-11 w-11 items-center justify-center rounded-lg border border-emerald-300/20 bg-emerald-300/5">
+            <Shield className="h-5 w-5 text-emerald-300" aria-hidden />
+          </span>
+          <div><span className="block text-base font-semibold tracking-tight text-slate-100">SentinelAuth</span><span className="auth-eyebrow">Identity control plane</span></div>
         </div>
+        <p className="auth-eyebrow mb-2">Workspace access</p>
+        <h1 className="mb-2 text-2xl font-semibold tracking-tight text-slate-100">Sign in to your tenant</h1>
+        <p className="mb-6 leading-6 text-slate-400">Use your organization ID to continue through the secure sign-in flow.</p>
         {notice && (
           <p role="status" className="mb-4 rounded border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-amber-200">
             {notice}
@@ -52,7 +57,7 @@ function SignIn() {
         )}
         <div className="space-y-3">
           <label className="block">
-            <span className="mb-1 block text-slate-400">Tenant ID</span>
+          <span className="mb-1.5 block font-medium text-slate-300">Organization ID</span>
             <input
               className={field}
               value={tenant}
@@ -68,7 +73,7 @@ function SignIn() {
         <button
           type="submit"
           disabled={busy}
-          className="mt-5 h-9 w-full rounded bg-sky-500 font-medium text-slate-950 hover:bg-sky-400 disabled:opacity-60 transition-colors"
+          className="mt-5 h-10 w-full rounded-md border border-emerald-200/30 bg-emerald-300 font-semibold text-slate-950 hover:bg-emerald-200 disabled:opacity-60 transition-colors"
         >
           {busy ? "Redirecting..." : "Sign in with SentinelAuth"}
         </button>
@@ -143,50 +148,51 @@ function Shell() {
   const items = NAV.filter((n) => n.roles.includes(claims.role));
 
   return (
-    <div className="flex h-full">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-slate-700 bg-slate-950/40">
-        <div className="flex h-14 items-center gap-2.5 border-b border-slate-700 px-4">
-          <Shield className="h-5 w-5 text-sky-400" aria-hidden />
-          <span className="font-semibold text-slate-100">SentinelAuth</span>
+    <div className="auth-shell flex h-full">
+      <aside className="auth-rail auth-sidebar flex w-60 shrink-0 flex-col border-r">
+        <div className="flex h-[4.5rem] items-center gap-3 border-b px-4">
+          <span className="auth-grid flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-emerald-300/20 bg-emerald-300/5"><Shield className="h-4 w-4 text-emerald-300" aria-hidden /></span>
+          <div className="auth-sidebar-label"><span className="block font-semibold tracking-tight text-slate-100">SentinelAuth</span><span className="auth-eyebrow">Access fabric</span></div>
         </div>
-        <nav aria-label="Primary" className="flex-1 space-y-0.5 p-2">
+        <div className="auth-sidebar-label px-4 pb-2 pt-6"><p className="auth-eyebrow">Workspace</p></div>
+        <nav aria-label="Primary" className="flex-1 space-y-1 px-2 py-1">
           {items.map(({ to, label, icon: Icon }) => (
             <NavLink
               key={to}
               to={to}
               className={({ isActive }) =>
-                `flex h-9 items-center gap-2.5 rounded px-3 ${
-                  isActive ? "bg-slate-800 text-sky-300" : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-200"
+                `flex h-10 items-center gap-3 rounded-md px-3 ${
+                  isActive ? "auth-nav-active" : "text-slate-400 hover:bg-white/5 hover:text-slate-200"
                 }`
               }
             >
               <Icon className="h-4 w-4" aria-hidden />
-              {label}
+              <span className="auth-sidebar-label">{label}</span>
             </NavLink>
           ))}
         </nav>
-        <div className="border-t border-slate-700 p-2">
-          <button onClick={signOut} className="flex h-9 w-full items-center gap-2.5 rounded px-3 text-slate-400 hover:bg-slate-800/60 hover:text-slate-200">
+        <div className="border-t p-2">
+          <button onClick={signOut} className="flex h-10 w-full items-center gap-3 rounded-md px-3 text-slate-400 hover:bg-white/5 hover:text-slate-200">
             <LogOut className="h-4 w-4" aria-hidden />
-            Sign out
+            <span className="auth-sidebar-label">Sign out</span>
           </button>
         </div>
       </aside>
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="auth-main flex min-w-0 flex-1 flex-col">
         {/* Same h-14 as the sidebar brand row so the two bottom borders line up. */}
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-700 px-6">
+        <header className="auth-topbar flex min-h-[4.5rem] shrink-0 items-center justify-between gap-3 border-b border-white/10 px-6">
           <div className="flex items-center gap-2.5" aria-label="Active tenant">
-            <Building2 className="h-4 w-4 text-slate-400" aria-hidden />
-            <span className="font-medium text-slate-100">{claims.tenant_name}</span>
-            <span className="rounded border border-slate-700 px-1.5 py-0.5 font-mono text-xs text-slate-400">{claims.tenant_slug}</span>
+            <Building2 className="h-4 w-4 text-emerald-300" aria-hidden />
+            <span className="truncate font-medium text-slate-100">{claims.tenant_name}</span>
+            <span className="auth-mono rounded border border-white/10 bg-white/5 px-2 py-1 text-[10px] uppercase tracking-wide text-slate-400">{claims.tenant_slug}</span>
           </div>
           <div className="flex items-center gap-3">
             <span className="text-slate-300">{claims.name}</span>
             <RoleBadge role={claims.role} />
           </div>
         </header>
-        <main className="flex min-h-0 flex-1 flex-col overflow-auto p-6">
+        <main className="auth-content flex min-h-0 flex-1 flex-col overflow-auto p-6">
           <Routes>
             <Route path="/token" element={<TokenInspector />} />
             {claims.role !== "Employee" && <Route path="/directory" element={<RbacDirectory />} />}

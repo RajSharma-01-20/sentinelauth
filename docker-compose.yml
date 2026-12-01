@@ -49,14 +49,29 @@ services:
       DATABASE_URL: postgresql+asyncpg://sentinel:${POSTGRES_PASSWORD}@postgres:5432/sentinelauth
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       JWT_PRIVATE_KEY_PATH: /run/secrets/jwt_private.pem
+      JWT_ISSUER: ${JWT_ISSUER:-http://localhost:8080}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-sentinelauth-api}
+      CONSOLE_REDIRECT_URI: ${CONSOLE_REDIRECT_URI:-http://localhost:8080/callback}
       ACCESS_TOKEN_TTL_SECONDS: "900"
       SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
       DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+      APP_ENV: ${APP_ENV:-development}
+      PUBLIC_HOST: ${PUBLIC_HOST:-}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-30}
+      ENABLE_DOCS: ${ENABLE_DOCS:-false}
     volumes:
+      # The app runs as uid 10001. Ensure this read-only file is readable by
+      # that uid on Linux, or use a platform secret mount with matching ownership.
       - ./keys/jwt_private.pem:/run/secrets/jwt_private.pem:ro
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
     # Container hardening: immutable filesystem, no capabilities, no setuid.
     read_only: true
     tmpfs: [/tmp]
@@ -68,13 +83,37 @@ services:
     build: ./frontend
     restart: unless-stopped
     depends_on: [backend]
-    ports:
-      - "8080:8080"              # the only published port
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     networks: [edge, backend]
+
+  audit-pruner:
+    profiles: [maintenance]
+    build: ./backend
+    restart: unless-stopped
+    command: ["sh", "-c", "while true; do python -m maintenance prune-audit --apply; sleep 86400; done"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://sentinel:${POSTGRES_PASSWORD}@postgres:5432/sentinelauth
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+      JWT_PRIVATE_KEY_PATH: /run/secrets/jwt_private.pem
+      JWT_ISSUER: ${JWT_ISSUER:-http://localhost:8080}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-sentinelauth-api}
+      CONSOLE_REDIRECT_URI: ${CONSOLE_REDIRECT_URI:-http://localhost:8080/callback}
+      APP_ENV: ${APP_ENV:-development}
+      PUBLIC_HOST: ${PUBLIC_HOST:-}
+      AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-30}
+      ENABLE_DOCS: ${ENABLE_DOCS:-false}
+    volumes:
+      - ./keys/jwt_private.pem:/run/secrets/jwt_private.pem:ro
+    depends_on:
+      backend: { condition: service_healthy }
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend]
 
 networks:
   edge: {}

@@ -9,6 +9,12 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from conftest import bearer, login, oidc_flow, token_for
 
 
+async def test_readiness_requires_database_and_redis(client):
+    response = await client.get("/readyz")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ready"}
+
+
 async def test_login_issues_token_bound_to_tenant(client):
     res, _, _ = await oidc_flow(client, "acme-kk", "admin@acme.co.jp")
     assert res.status_code == 200

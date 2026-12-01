@@ -7,6 +7,7 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import audit
@@ -16,10 +17,8 @@ from auth import (
     get_tenant_db, hash_password, redis_client, require_roles,
     revoke_jti, revoke_user_sessions,
 )
-from config import get_settings
-from models import (
-    Base, OAuthClient, Role, RoleName, SessionLocal, Tenant, User, engine,
-)
+from config import get_keystore, get_settings
+from models import OAuthClient, Role, RoleName, SessionLocal, Tenant, User, engine
 
 settings = get_settings()
 log = logging.getLogger("sentinelauth")
@@ -72,10 +71,22 @@ async def seed_clients(db: AsyncSession) -> None:
             name="SentinelAuth Console",
             redirect_uris=[settings.console_redirect_uri],
             is_public=True,
-            allowed_scopes=["openid", "profile", "email"],
+            allowed_scopes=["openid", "profile", "email", "roles"],
         )
         db.add(client)
         await db.commit()
+    else:
+        # Reconcile this first-party client on restart so a persistent local
+        # database can move to its exact public HTTPS callback.
+        changed = False
+        if existing.redirect_uris != [settings.console_redirect_uri]:
+            existing.redirect_uris = [settings.console_redirect_uri]
+            changed = True
+        if existing.allowed_scopes != ["openid", "profile", "email", "roles"]:
+            existing.allowed_scopes = ["openid", "profile", "email", "roles"]
+            changed = True
+        if changed:
+            await db.commit()
 
 
 async def seed_demo(db: AsyncSession, roles: dict[str, Role]) -> None:
@@ -112,9 +123,8 @@ async def seed_demo(db: AsyncSession, roles: dict[str, Role]) -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    # create_all keeps the demo self-contained; use Alembic migrations in production.
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    # The container entrypoint applies versioned Alembic migrations first.
+    get_keystore()  # fail startup if mounted signing key is missing or unreadable
     async with SessionLocal() as db:
         roles = await seed_roles(db)
         await seed_clients(db)
@@ -136,6 +146,19 @@ app.add_middleware(RevocationMiddleware)  # Redis blocklist gate for every prote
 @app.get("/healthz", include_in_schema=False)
 async def healthz() -> dict:
     return {"status": "ok"}
+
+
+@app.get("/readyz", include_in_schema=False)
+async def readyz() -> dict:
+    """Readiness probe: report ready only when PostgreSQL and Redis respond."""
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        await redis_client.ping()
+    except Exception as exc:
+        log.warning("Readiness check failed: %s", type(exc).__name__)
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Dependencies unavailable") from exc
+    return {"status": "ready"}
 
 
 # ------------------------------ auth routes -------------------------------- #

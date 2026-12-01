@@ -117,19 +117,20 @@ bash scripts/generate_keys.sh
 ```bash
 cp .env.example .env
 # Fill in POSTGRES_PASSWORD, REDIS_PASSWORD, and DEMO_PASSWORD
+# For local fictional tenants, also set SEED_DEMO_DATA=true.
 ```
 
 ### 3. Start Stack with Docker Compose
 
 ```bash
-docker compose up --build -d
+docker compose -f docker-compose.yml -f docker-compose.local.yml up --build -d
 ```
 
 Open `http://localhost:8080`:
-- **Tenant:** `acme-kk` (or `globex-corp`)
+- **Tenant:** `acme-kk` (or `globex-jp`)
 - Click **"Sign in with SentinelAuth"** -> redirects to OIDC authorization page
 - **Email:** `admin@acme.co.jp`
-- **Password:** your configured `DEMO_PASSWORD` (default: `SentinelDemo2026!`)
+- **Password:** the value you set for `DEMO_PASSWORD` in `.env`
 
 ### 4. Public OIDC Endpoints
 
@@ -139,30 +140,73 @@ Open `http://localhost:8080`:
 
 For an in-depth security analysis and interview study guide, see [docs/OIDC_EXPLAINED.md](docs/OIDC_EXPLAINED.md).
 
+### Public portfolio demo (HTTPS)
+
+SentinelAuth is an educational demonstration using fictional identities. It is
+not a managed identity service and must not receive real company accounts,
+production credentials, or personal data. Keep the demo isolated from customer
+systems and rotate its signing key if it is ever exposed.
+
+For a small Linux host with a domain whose DNS points to that host:
+
+1. Generate a fresh key and strong database/cache/demo passwords. Keep `.env`
+   and `keys/jwt_private.pem` out of source control and backups shared publicly.
+2. Replace the example passwords with generated 32-character hex secrets. Set
+   `APP_ENV=demo`, `SEED_DEMO_DATA=true`, and the public HTTPS origin in both
+   `JWT_ISSUER` and `CONSOLE_REDIRECT_URI` (`https://your-domain/callback`). Set
+   `PUBLIC_HOST=your-domain` and choose a strong `DEMO_PASSWORD`.
+3. On Linux, prepare the mounted key for the backend's non-root uid:
+   `sudo sh scripts/prepare_compose_key.sh`.
+4. Start the HTTPS-only edge and daily audit retention worker with:
+   `docker compose -f docker-compose.yml -f docker-compose.public.yml --profile maintenance up --build -d`.
+5. Confirm `https://your-domain/.well-known/openid-configuration` reports the
+   HTTPS issuer and `https://your-domain/readyz` returns ready only when the
+   API and its database/cache are available.
+
+The public overlay publishes only HTTP/HTTPS through Caddy; there is no direct
+frontend port. PostgreSQL and Redis remain on the internal Docker network.
+The maintenance profile removes demo audit rows older than `AUDIT_RETENTION_DAYS`
+(30 days by default). A dry run is available with `docker compose exec backend
+python -m maintenance prune-audit`; deletion requires `--apply`. The background
+worker is intentionally restricted to `APP_ENV=demo`. `APP_ENV=production`
+rejects demo seeding, HTTP issuer/callback URLs, weak database/cache secrets,
+and enabled API docs.
+
+Back up before upgrades and on a schedule. `scripts/backup_compose.sh` writes a
+PostgreSQL custom-format dump under the ignored `backups/` directory; encrypt it
+before copying off-host. Restore only during a maintenance window with
+`scripts/restore_compose.sh <dump>`; it prompts before replacing the database.
+The first Alembic migration creates a new schema or adopts a complete existing
+pre-migration schema. It refuses to proceed against a partial schema.
+
 ## Tests
 
 Integration tests run against real PostgreSQL and Redis instances covering tenant isolation, RS256 + JWKS key rotation, OIDC authorization code flow, PKCE S256 verification, code replay detection, user suspension, and rate limiting.
 
 ```bash
-# Run tests inside Docker test container
-docker compose up -d postgres redis
+# Provide local PostgreSQL and Redis at localhost:5432 and localhost:6379.
 cd backend
 pip install -r requirements-dev.txt
 pytest -v
 ```
 
-CI (GitHub Actions) runs the 22 backend security tests and the frontend type-check and Vite production build on every push.
+GitHub Actions provisions isolated PostgreSQL and Redis services for every run. The application Compose stack keeps its data services private on its internal network.
+
+CI (GitHub Actions) runs the backend security tests, applies the Alembic
+migration against PostgreSQL, and runs the frontend type-check and production
+build on every push.
 
 ## Limitations
 
 - Access and ID tokens only (held in memory); refresh tokens are intentionally excluded to keep attack surface minimal.
 - Public clients only (PKCE mandatory); confidential client secret exchange is not implemented.
-- Schema initialized at application startup; production deployments should use Alembic migrations.
-- Demo users are seeded automatically for tenant demonstration.
+- This repository is a portfolio prototype, not a production identity provider.
+- MFA, confidential clients, and self-service client management are not implemented.
+- Schema changes are versioned with Alembic. The included backup/restore scripts provide a starting point; production use still needs tested recovery objectives, encrypted off-host backups, monitoring, and an incident plan.
+- Demo users are seeded only when `SEED_DEMO_DATA=true`; the setting is false by default and forbidden in production mode.
 
 ## Roadmap
 
 - TOTP / WebAuthn multi-factor authentication (MFA)
 - Dynamic client registration (RFC 7591)
-- User self-service and tenant management portal
-- Alembic database migration pipeline
+- User self-service, tenant management, and tested production recovery procedures

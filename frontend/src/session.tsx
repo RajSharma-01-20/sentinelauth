@@ -27,9 +27,50 @@ function b64urlDecode(s: string): string {
   return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
 }
 
-/** SECURITY: decoding is for display only. The browser cannot verify the
- *  signature (it has no private key) and must never make trust decisions from it;
- *  the server re-verifies every token on every request. */
+function b64urlBytes(s: string): ArrayBuffer {
+  const bin = b64urlDecodeBytes(s);
+  const buffer = new ArrayBuffer(bin.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return buffer;
+}
+
+function b64urlDecodeBytes(s: string): string {
+  const b64 = s.replace(/-/g, "+").replace(/_/g, "/");
+  return atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+}
+
+async function verifyIdToken(token: string, expectedNonce: string): Promise<IdTokenClaims> {
+  const parts = token.split(".");
+  if (parts.length !== 3) throw new Error("Malformed ID token.");
+  const { header, claims } = decodeJwt<IdTokenClaims>(token);
+  if (header.alg !== "RS256" || !header.kid) throw new Error("Unsupported ID token signature.");
+  if (claims.iss !== window.location.origin) throw new Error("ID token issuer mismatch.");
+  if (claims.aud !== OIDC_CLIENT_ID) throw new Error("ID token audience mismatch.");
+  if (claims.nonce !== expectedNonce) throw new Error("ID token nonce mismatch. Authentication rejected.");
+  const now = Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(claims.exp) || claims.exp <= now || !Number.isFinite(claims.iat) || claims.iat > now + 60) {
+    throw new Error("ID token is expired or has an invalid issue time.");
+  }
+
+  const response = await fetch("/.well-known/jwks.json", { cache: "no-store" });
+  if (!response.ok) throw new Error("Could not load the signing keys.");
+  const data = (await response.json()) as { keys?: JsonWebKey[] };
+  const jwk = data.keys?.find((key) => (key as JsonWebKey & { kid?: string }).kid === header.kid && key.kty === "RSA");
+  if (!jwk) throw new Error("ID token signing key was not found.");
+
+  const key = await window.crypto.subtle.importKey(
+    "jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"],
+  );
+  const valid = await window.crypto.subtle.verify(
+    "RSASSA-PKCS1-v1_5", key, b64urlBytes(parts[2]), new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
+  );
+  if (!valid) throw new Error("ID token signature is invalid.");
+  return claims;
+}
+
+/** Access-token decoding is for display only; API authorization is enforced by
+ *  the server. The ID token is separately signature-verified in verifyIdToken. */
 export function decodeJwt<T = Claims>(token: string): { header: JwtHeader; claims: T } {
   const [h, p] = token.split(".");
   return {
@@ -129,7 +170,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       response_type: "code",
       client_id: OIDC_CLIENT_ID,
       redirect_uri: redirectUri,
-      scope: "openid profile email",
+      scope: "openid profile email roles",
       state,
       nonce,
       code_challenge: challenge,
@@ -179,14 +220,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
     const data = (await res.json()) as { access_token: string; id_token: string };
 
-    // Validate ID token client-side (nonce, aud)
-    const parsedId = decodeJwt<IdTokenClaims>(data.id_token);
-    if (parsedId.claims.nonce !== nonce) {
-      throw new Error("ID token nonce mismatch. Authentication rejected.");
-    }
-    if (parsedId.claims.aud !== OIDC_CLIENT_ID) {
-      throw new Error("ID token audience mismatch.");
-    }
+    // Verify the ID token signature and protocol claims before accepting the login.
+    await verifyIdToken(data.id_token, nonce);
 
     // Store tokens strictly in memory
     setAccessToken(data.access_token);

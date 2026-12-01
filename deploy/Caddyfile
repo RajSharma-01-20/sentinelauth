@@ -1,0 +1,13 @@
+{$PUBLIC_HOST} {
+	encode zstd gzip
+	reverse_proxy frontend:8080 {
+		header_up X-Real-IP {http.request.remote.host}
+	}
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+}

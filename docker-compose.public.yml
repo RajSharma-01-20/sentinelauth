@@ -1,0 +1,23 @@
+# Public HTTPS edge for a hosted portfolio demo. Set PUBLIC_HOST to a DNS name
+# whose A/AAAA records point to this host before starting this overlay.
+services:
+  edge:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST:?Set PUBLIC_HOST to the public DNS name}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      frontend: { condition: service_started }
+    networks: [edge]
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}
