@@ -12,6 +12,12 @@ Built intentionally from cryptographic and protocol primitives (**PyJWT** + **cr
 
 ## Screenshots
 
+### Tenant Sign-in
+
+Organization-aware sign-in with tenant context and the authorization protections shown in the live flow.
+
+![SentinelAuth tenant sign-in](docs/sign-in.png)
+
 ### Token Inspector
 Decoded RS256 Access and ID Tokens, header key ID (`kid`), live expiry countdown bar with color transitions, raw token reveal/copy drawer, and one-click session revocation.
 
