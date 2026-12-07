@@ -8,7 +8,7 @@ Built intentionally from cryptographic and protocol primitives (**PyJWT** + **cr
 
 **Stack:** Python 3.12, FastAPI (async), SQLAlchemy 2 + asyncpg, PostgreSQL, Redis, React 18, TypeScript, Tailwind CSS, Docker Compose.
 
-> Status: educational identity provider and security reference architecture for portfolio and learning use. See [Limitations](#limitations).
+> Status: local educational prototype using fictional data. It has not been deployed to AWS or validated for production use. See [Limitations](#limitations).
 
 ## Screenshots
 
@@ -151,39 +151,23 @@ Open `http://localhost:8080`:
 
 For an in-depth security analysis and interview study guide, see [docs/OIDC_EXPLAINED.md](docs/OIDC_EXPLAINED.md).
 
-### Public portfolio demo (HTTPS)
+### Demo scope and deployment status
 
 SentinelAuth is an educational demonstration using fictional identities. It is
 not a managed identity service and must not receive real company accounts,
-production credentials, or personal data. Keep the demo isolated from customer
-systems and rotate its signing key if it is ever exposed.
+production credentials, or personal data. The supported demo is local at
+`http://localhost:8080`. There is no hosted deployment.
 
-For an AWS-hosted portfolio demo, see [deploy/aws/README.md](deploy/aws/README.md) and the CloudFormation starter stack. It provisions an EC2 host with encrypted storage and Systems Manager access; domain setup and starting the public stack are operator steps.
+The repository includes a public HTTPS Compose overlay for future experimentation,
+but it has not been deployed or validated. Do not present it as a working public
+or AWS deployment.
 
-For a small Linux host with a domain whose DNS points to that host:
-
-1. Generate a fresh key and strong database/cache/demo passwords. Keep `.env`
-   and `keys/jwt_private.pem` out of source control and backups shared publicly.
-2. Replace the example passwords with generated 32-character hex secrets. Set
-   `APP_ENV=demo`, `SEED_DEMO_DATA=true`, and the public HTTPS origin in both
-   `JWT_ISSUER` and `CONSOLE_REDIRECT_URI` (`https://your-domain/callback`). Set
-   `PUBLIC_HOST=your-domain` and choose a strong `DEMO_PASSWORD`.
-3. On Linux, prepare the mounted key for the backend's non-root uid:
-   `sudo sh scripts/prepare_compose_key.sh`.
-4. Start the HTTPS-only edge and daily audit retention worker with:
-   `docker compose -f docker-compose.yml -f docker-compose.public.yml --profile maintenance up --build -d`.
-5. Confirm `https://your-domain/.well-known/openid-configuration` reports the
-   HTTPS issuer and `https://your-domain/readyz` returns ready only when the
-   API and its database/cache are available.
-
-The public overlay publishes only HTTP/HTTPS through Caddy; there is no direct
-frontend port. PostgreSQL and Redis remain on the internal Docker network.
-The maintenance profile removes demo audit rows older than `AUDIT_RETENTION_DAYS`
-(30 days by default). A dry run is available with `docker compose exec backend
-python -m maintenance prune-audit`; deletion requires `--apply`. The background
-worker is intentionally restricted to `APP_ENV=demo`. `APP_ENV=production`
-rejects demo seeding, HTTP issuer/callback URLs, weak database/cache secrets,
-and enabled API docs.
+The optional maintenance profile removes demo audit rows older than
+`AUDIT_RETENTION_DAYS` (30 days by default). A dry run is available with
+`docker compose exec backend python -m maintenance prune-audit`; deletion
+requires `--apply`. The background worker is restricted to `APP_ENV=demo`.
+`APP_ENV=production` rejects demo seeding, HTTP issuer/callback URLs, weak
+database/cache secrets, and enabled API docs.
 
 Back up before upgrades and on a schedule. `scripts/backup_compose.sh` writes a
 PostgreSQL custom-format dump under the ignored `backups/` directory; encrypt it
