@@ -132,6 +132,11 @@ cp .env.example .env
 docker compose -f docker-compose.yml -f docker-compose.local.yml up --build -d
 ```
 
+On Windows, `scripts/start_local_demo.ps1` starts Docker Compose, waits for the
+API readiness check, and opens the demo in your browser. Docker keeps the
+database and Redis data in named volumes, so stopping and restarting the stack
+does not erase the demo tenants or audit history.
+
 Open `http://localhost:8080`:
 - **Tenant:** `acme-kk` (or `globex-jp`)
 - Click **"Sign in with SentinelAuth"** -> redirects to OIDC authorization page
